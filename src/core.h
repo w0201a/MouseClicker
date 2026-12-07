@@ -16,6 +16,7 @@ typedef struct {
     DWORD hold, pass, speed_milli, jitter_us,bind_type;
     LONG dx,dy;
     DWORD rx,ry;
+    DWORD press_us;
 } Profile;
 typedef struct { Profile cfg; LONG active,epoch; BOOL matched; } Slot;
 typedef struct {
@@ -50,7 +51,8 @@ static ULONGLONG period_of(const Profile *p) { return (10000000000ULL+p->speed_m
 static BOOL valid_profile(const Profile *p) {
     return p->bind_type<=1&&(p->bind_type||binding_count(&p->bind)<=1) && p->speed_milli>=1 && p->speed_milli<=MAX_SPEED_MILLI &&
         p->jitter_us <= (period_of(p)-MIN_PERIOD)/10 && p->dx>=-32768 && p->dx<=32767 &&
-        p->dy>=-32768 && p->dy<=32767 && p->rx<=32767 && p->ry<=32767 && p->hold<=2 && p->pass<=1;
+        p->dy>=-32768 && p->dy<=32767 && p->rx<=32767 && p->ry<=32767 && p->hold<=2 && p->pass<=1 &&
+        p->press_us<=(period_of(p)-p->jitter_us*10ULL)/20;
 }
 static void core_stop(Core *c) { for(int i=0;i<3;i++) { c->slot[i].active=0; c->slot[i].epoch++; } }
 static void core_recover(Core *c) {

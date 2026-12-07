@@ -1,4 +1,5 @@
 #include "core.h"
+#include "driver_backend.h"
 #include <shellapi.h>
 #define WM_REFRESH (WM_APP+1)
 #define WM_CAPTURED (WM_APP+2)
@@ -7,6 +8,7 @@
 #define WM_RECOVERED (WM_APP+8)
 #define WM_REHOOK (WM_APP+20)
 #define WM_DIAGNOSTIC (WM_APP+21)
+#define WM_DRIVER_STATUS (WM_APP+22)
 #define WORKING_SET_LIMIT (10UL*1024*1024)
 static HINSTANCE instance;
 static HWND window;
@@ -17,6 +19,13 @@ static volatile LONG quitting=0,paused=0,capture_slot=-1;
 static volatile LONG minimized=0,app_ready=0;
 static volatile LONG hook_rebuilds=0,hook_failures=0;
 static volatile LONG engine_error=0;
+static DriverBackend driver;
+static DWORD output_mode=0,output_device=0,output_revision=1;
+static BOOL inspect_driver=FALSE;
+static DWORD driver_status=DRIVER_DISABLED,driver_error=0,driver_devices=0;
+static WCHAR driver_hardware[192];
+static ULONGLONG submitted_clicks[3];
+static DWORD submitted_rate[3],missed_intervals[3];
 static DWORD side_hook_time[2][2],side_fallback_time[2][2];
 static UINT side_hook_seen[2],side_fallback_seen[2];
 static BOOL side_hook_consumed[2];
@@ -63,7 +72,7 @@ static volatile LONG qa_stall_keyboard=0,qa_stall_entered=0;
 #else
 #define APP_CLASS L"NativeMouseClicker"
 #define APP_MUTEX L"Local\\NativeMouseClicker.v1"
-#define APP_TITLE L"鼠标连点器 1.3.0"
+#define APP_TITLE L"鼠标连点器 1.4.0"
 #endif
 
 static int text_len(const WCHAR *s) { int n=0; while(s[n]) n++; return n; }
@@ -131,6 +140,8 @@ static void load_config(void) {
     ini_binding("stop",&core.stop);
     if(!nonempty(&core.stop))key_set(&core.stop,VK_F12,TRUE);
     core.stop_type=ini_number("stop_type",binding_count(&core.stop)>1);if(core.stop_type>1)core.stop_type=1;if(!core.stop_type&&binding_count(&core.stop)>1)core.stop_type=1;
+    output_mode=ini_number("output_mode",0);if(output_mode>1)output_mode=0;
+    output_device=ini_number("output_device",0);if(output_device<11||output_device>20)output_device=0;
     for(int i=0;i<3;i++) {
         Profile *p=&core.slot[i].cfg; Profile original=*p; char key[16]="0.binding"; key[0]=(char)('0'+i); ini_binding(key,&p->bind);
         p->bind_type=binding_count(&p->bind)>1;
@@ -139,7 +150,8 @@ static void load_config(void) {
         /* Signed coordinates are stored with a 32768 bias. */
         p->dx+=32768; LOAD_NUM(dx,"dx"); p->dx-=32768;
         p->dy+=32768; LOAD_NUM(dy,"dy"); p->dy-=32768;
-        LOAD_NUM(rx,"rx"); LOAD_NUM(ry,"ry");
+        LOAD_NUM(rx,"rx"); LOAD_NUM(ry,"ry");LOAD_NUM(press_us,"press_us");
+        if(p->speed_milli>=1&&p->speed_milli<=MAX_SPEED_MILLI&&p->jitter_us<=(period_of(p)-MIN_PERIOD)/10){DWORD max_press=(DWORD)((period_of(p)-p->jitter_us*10ULL)/20);if(p->press_us>max_press)p->press_us=max_press;}
 #undef LOAD_NUM
         if(!valid_profile(p)) { *p=original;copy_text(notice,L"部分配置无效，已恢复该组默认设置。",200); }
     }
@@ -166,11 +178,14 @@ static BOOL save_config(void) {
     Core snapshot; AcquireSRWLockShared(&lock); snapshot=core; ReleaseSRWLockShared(&lock);
     config_length=0; put_string("; MouseClicker v1 - identical profile bindings are supported\r\n[settings]\r\n"); put_bind("stop",&snapshot.stop);
     put_string(snapshot.stop_type?"stop_type=1\r\n":"stop_type=0\r\n");
+    AcquireSRWLockShared(&lock);DWORD mode=output_mode,device=output_device;ReleaseSRWLockShared(&lock);
+    put_string(mode?"output_mode=1\r\n":"output_mode=0\r\n");put_string("output_device=");if(device){put_ascii((char)('0'+device/10));put_ascii((char)('0'+device%10));}else put_ascii('0');put_string("\r\n");
     for(int i=0;i<3;i++) {
         Profile *p=&snapshot.slot[i].cfg; char key[]="0.binding"; key[0]=(char)('0'+i); put_bind(key,&p->bind);
         put_value(i,"hold",p->hold); put_value(i,"pass",p->pass); put_value(i,"speed",p->speed_milli); put_value(i,"jitter",p->jitter_us);
         put_value(i,"bind_type",p->bind_type);
         put_value(i,"dx",(DWORD)(p->dx+32768)); put_value(i,"dy",(DWORD)(p->dy+32768)); put_value(i,"rx",p->rx); put_value(i,"ry",p->ry);
+        put_value(i,"press_us",p->press_us);
     }
     HANDLE f=CreateFileW(config_path,GENERIC_WRITE,0,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0); DWORD written=0;
     BOOL ok=f!=INVALID_HANDLE_VALUE && WriteFile(f,config_data,(DWORD)config_length,&written,0) && written==(DWORD)config_length;
@@ -204,7 +219,9 @@ static BOOL input_event(UINT key,BOOL down,BOOL own_ui) {
         if(!down && has(&core.consumed,key)) { key_set(&core.consumed,key,FALSE); block=TRUE; }
     } else {
         LONG before[3]; for(int i=0;i<3;i++) before[i]=core.slot[i].epoch;
-        block=core_input(&core,key,down,!paused&&!own_ui);
+        BOOL ready=!output_mode||driver_status==DRIVER_CONNECTED;
+        block=core_input(&core,key,down,!paused&&!own_ui&&ready);
+        if(down&&!ready)PostMessageW(window,WM_DRIVER_STATUS,0,0);
 #ifdef CLICKER_QA
         if(down)InterlockedIncrement(&qa_key_down);
         if(core.stop_matched)InterlockedExchange(&qa_stop_reason,3);
@@ -331,7 +348,8 @@ static void make_move(INPUT *v,LONG x,LONG y,LONG vx,LONG vy,LONG vw,LONG vh) {
     v->mi.dy=(LONG)(((LONGLONG)(y-vy)*65535+(vh-1)/2)/(vh-1));
     v->mi.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK; v->mi.dwExtraInfo=INPUT_TAG;
 }
-static UINT prepare_click(int slot,const Profile *p,DWORD *rng,INPUT *items) {
+typedef struct {BOOL down,offset;POINT original,target;ULONGLONG release_at;LONG epoch;} PendingClick;
+static UINT prepare_click(int slot,const Profile *p,DWORD *rng,INPUT *items,PendingClick *pending) {
     UINT count=0; POINT pt; RECT own;
     LONG dx=p->dx+random_range(rng,p->rx),dy=p->dy+random_range(rng,p->ry);
     BOOL visible=!minimized;
@@ -344,30 +362,42 @@ static UINT prepare_click(int slot,const Profile *p,DWORD *rng,INPUT *items) {
         POINT target={clamp_coordinate(pt.x+dx,vx,vw),clamp_coordinate(pt.y+dy,vy,vh)};
         if(visible&&PtInRect(&own,target)) return 0;
         make_move(&items[count++],target.x,target.y,vx,vy,vw,vh);
+        if(pending){pending->offset=TRUE;pending->original=pt;pending->target=target;}
     }
     static const DWORD downs[3]={MOUSEEVENTF_LEFTDOWN,MOUSEEVENTF_MIDDLEDOWN,MOUSEEVENTF_RIGHTDOWN};
     static const DWORD ups[3]={MOUSEEVENTF_LEFTUP,MOUSEEVENTF_MIDDLEUP,MOUSEEVENTF_RIGHTUP};
     zero(&items[count],sizeof(INPUT)); items[count].type=INPUT_MOUSE; items[count].mi.dwFlags=downs[slot]; items[count++].mi.dwExtraInfo=INPUT_TAG;
-    zero(&items[count],sizeof(INPUT)); items[count].type=INPUT_MOUSE; items[count].mi.dwFlags=ups[slot]; items[count++].mi.dwExtraInfo=INPUT_TAG;
-    if(dx||dy) make_move(&items[count++],pt.x,pt.y,vx,vy,vw,vh);
+    if(!pending){zero(&items[count],sizeof(INPUT));items[count].type=INPUT_MOUSE;items[count].mi.dwFlags=ups[slot];items[count++].mi.dwExtraInfo=INPUT_TAG;if(dx||dy)make_move(&items[count++],pt.x,pt.y,vx,vy,vw,vh);}
     return count;
+}
+static UINT prepare_release(int slot,PendingClick *pending,INPUT *items) {
+    static const DWORD ups[3]={MOUSEEVENTF_LEFTUP,MOUSEEVENTF_MIDDLEUP,MOUSEEVENTF_RIGHTUP};
+    zero(items,sizeof(INPUT));items[0].type=INPUT_MOUSE;items[0].mi.dwFlags=ups[slot];items[0].mi.dwExtraInfo=INPUT_TAG;UINT count=1;
+    if(pending->offset){POINT current;if(GetCursorPos(&current)&&current.x==pending->target.x&&current.y==pending->target.y){LONG vx=GetSystemMetrics(SM_XVIRTUALSCREEN),vy=GetSystemMetrics(SM_YVIRTUALSCREEN),vw=GetSystemMetrics(SM_CXVIRTUALSCREEN),vh=GetSystemMetrics(SM_CYVIRTUALSCREEN);if(vw>1&&vh>1)make_move(&items[count++],clamp_coordinate(pending->original.x,vx,vw),clamp_coordinate(pending->original.y,vy,vh),vx,vy,vw,vh);}}
+    return count;
+}
+static void publish_driver_status(void) {
+    AcquireSRWLockExclusive(&lock);driver_status=driver.status;driver_error=driver.error;driver_devices=driver.devices;copy_text(driver_hardware,driver.hardware,192);ReleaseSRWLockExclusive(&lock);PostMessageW(window,WM_DRIVER_STATUS,0,0);
 }
 static DWORD WINAPI engine_main(void *arg) {
     HANDLE timer=0;BOOL timer_error_reported=FALSE;
-    HANDLE handles[2]={wake,0}; ULONGLONG due[3]={0}; LONG epoch[3]={-1,-1,-1}; DWORD rng=GetTickCount()|1;
+    HANDLE handles[2]={wake,0};ULONGLONG due[3]={0},rate_start[3]={0},rate_count[3]={0};LONG epoch[3]={-1,-1,-1};DWORD rng=GetTickCount()|1,seen_revision=0,previous_mode=0;PendingClick pending[3]={0};
     while(!quitting) {
+        AcquireSRWLockShared(&lock);DWORD mode=output_mode,device=output_device,revision=output_revision;BOOL inspect=inspect_driver;ReleaseSRWLockShared(&lock);
+        if(revision!=seen_revision){for(int i=0;i<3;i++)if(pending[i].down){INPUT release[2];UINT n=prepare_release(i,&pending[i],release);if(previous_mode)driver_send_inputs(&driver,n,release);else SendInput(n,release,sizeof(INPUT));zero(&pending[i],sizeof(pending[i]));}if(mode||inspect)driver_open(&driver,device);else driver_close(&driver);seen_revision=revision;previous_mode=mode;publish_driver_status();}
         if(!timer){timer=CreateWaitableTimerExW(0,0,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);handles[1]=timer;if(!timer){if(!timer_error_reported){stop_all();PostMessageW(window,WM_ENGINE_ERROR,1,0);timer_error_reported=TRUE;}WaitForSingleObject(wake,500);continue;}timer_error_reported=FALSE;}
         MSG msg;while(PeekMessageW(&msg,0,0,0,PM_REMOVE)){if(msg.message==WM_QUIT){InterlockedExchange(&quitting,1);break;}TranslateMessage(&msg);DispatchMessageW(&msg);}if(quitting)break;
         Slot slots[3]; AcquireSRWLockShared(&lock); for(int i=0;i<3;i++) slots[i]=core.slot[i]; ReleaseSRWLockShared(&lock);
-        ULONGLONG now=clock_ticks(),nearest=~0ULL; BOOL failed=FALSE;INPUT batch[12];UINT count=0,mask=0;
+        ULONGLONG now=clock_ticks(),nearest=~0ULL;BOOL failed=FALSE;INPUT batch[12];UINT count=0,mask=0,completed=0,pressed=0;
         for(int i=0;i<3;i++) {
-            if(!slots[i].active) { epoch[i]=-1; continue; }
-            if(epoch[i]!=slots[i].epoch) { due[i]=now; epoch[i]=slots[i].epoch; }
+            if(pending[i].down){if(!slots[i].active||pending[i].epoch!=slots[i].epoch||pending[i].release_at<=now){count+=prepare_release(i,&pending[i],batch+count);mask|=1U<<i;completed|=1U<<i;pending[i].down=FALSE;if(slots[i].active&&due[i]<nearest)nearest=due[i];}else if(pending[i].release_at<nearest)nearest=pending[i].release_at;continue;}
+            if(!slots[i].active){epoch[i]=-1;continue;}
+            if(epoch[i]!=slots[i].epoch){due[i]=now;epoch[i]=slots[i].epoch;rate_start[i]=now;rate_count[i]=0;AcquireSRWLockExclusive(&lock);submitted_clicks[i]=0;submitted_rate[i]=0;missed_intervals[i]=0;ReleaseSRWLockExclusive(&lock);}
             if(due[i]<=now) {
                 AcquireSRWLockShared(&lock); BOOL run=core.slot[i].active&&core.slot[i].epoch==epoch[i]; ReleaseSRWLockShared(&lock);
-                if(run){UINT n=prepare_click(i,&slots[i].cfg,&rng,batch+count);if(n){count+=n;mask|=1U<<i;}}
-                due[i]+=interval_of(&slots[i].cfg,&rng);
-                ULONGLONG after=clock_ticks(); if(due[i]<=after) due[i]=after+interval_of(&slots[i].cfg,&rng);
+                if(run){zero(&pending[i],sizeof(pending[i]));UINT n=prepare_click(i,&slots[i].cfg,&rng,batch+count,slots[i].cfg.press_us?&pending[i]:0);if(n){count+=n;mask|=1U<<i;if(slots[i].cfg.press_us){pending[i].down=TRUE;pending[i].epoch=slots[i].epoch;pressed|=1U<<i;}else completed|=1U<<i;}}
+                ULONGLONG interval=interval_of(&slots[i].cfg,&rng);due[i]+=interval;
+                ULONGLONG after=clock_ticks();if(due[i]<=after){ULONGLONG skipped=(after-due[i])/interval+1;due[i]+=skipped*interval;AcquireSRWLockExclusive(&lock);missed_intervals[i]+=(DWORD)skipped;ReleaseSRWLockExclusive(&lock);}
             }
             if(due[i]<nearest) nearest=due[i];
         }
@@ -375,11 +405,14 @@ static DWORD WINAPI engine_main(void *arg) {
 #ifdef CLICKER_QA
             ULONGLONG begin=clock_ticks();for(int i=0;i<3;i++)if(mask&(1U<<i))InterlockedIncrement(&qa_calls[i]);
 #endif
-            UINT sent=SendInput(count,batch,sizeof(INPUT));
+            UINT sent=mode?driver_send_inputs(&driver,count,batch):SendInput(count,batch,sizeof(INPUT));DWORD send_error=sent==count?0:GetLastError();
+            ULONGLONG after_send=clock_ticks();
+            for(int i=0;i<3;i++)if(pressed&(1U<<i)){pending[i].release_at=after_send+slots[i].cfg.press_us*10ULL;if(pending[i].release_at<nearest)nearest=pending[i].release_at;}
+            if(sent==count){AcquireSRWLockExclusive(&lock);for(int i=0;i<3;i++)if(completed&(1U<<i)){submitted_clicks[i]++;rate_count[i]++;if(after_send-rate_start[i]>=10000000ULL){submitted_rate[i]=(DWORD)(rate_count[i]*10000000000ULL/(after_send-rate_start[i]));rate_start[i]=after_send;rate_count[i]=0;}}ReleaseSRWLockExclusive(&lock);}
 #ifdef CLICKER_QA
             LONG elapsed=(LONG)((clock_ticks()-begin)/10);InterlockedAdd(&qa_total_us,elapsed);if(elapsed>qa_max_us)InterlockedExchange(&qa_max_us,elapsed);if(sent==count)for(int i=0;i<3;i++)if(mask&(1U<<i))InterlockedIncrement(&qa_sent[i]);
 #endif
-            if(sent!=count){InterlockedExchange(&engine_error,(LONG)GetLastError());INPUT release={0};release.type=INPUT_MOUSE;release.mi.dwFlags=(mask&1?MOUSEEVENTF_LEFTUP:0)|(mask&2?MOUSEEVENTF_MIDDLEUP:0)|(mask&4?MOUSEEVENTF_RIGHTUP:0);release.mi.dwExtraInfo=INPUT_TAG;SendInput(1,&release,sizeof(INPUT));failed=TRUE;}
+            if(sent!=count){InterlockedExchange(&engine_error,(LONG)send_error);UINT release_mask=mask;for(int i=0;i<3;i++)if(pending[i].down)release_mask|=1U<<i;INPUT release={0};release.type=INPUT_MOUSE;release.mi.dwFlags=(release_mask&1?MOUSEEVENTF_LEFTUP:0)|(release_mask&2?MOUSEEVENTF_MIDDLEUP:0)|(release_mask&4?MOUSEEVENTF_RIGHTUP:0);release.mi.dwExtraInfo=INPUT_TAG;if(mode){driver_send_inputs(&driver,1,&release);driver.status=DRIVER_OUTPUT_FAILED;publish_driver_status();}else SendInput(1,&release,sizeof(INPUT));zero(pending,sizeof(pending));failed=TRUE;}
         }
         if(failed) { stop_all(); PostMessageW(window,WM_ENGINE_ERROR,2,0); }
         if(nearest==~0ULL||failed) { CancelWaitableTimer(timer); MsgWaitForMultipleObjectsEx(1,&wake,500,QS_ALLINPUT,MWMO_INPUTAVAILABLE); }
@@ -393,7 +426,8 @@ static DWORD WINAPI engine_main(void *arg) {
             MsgWaitForMultipleObjectsEx(2,handles,500,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
         }
     }
-    if(timer){CancelWaitableTimer(timer);CloseHandle(timer);}return 0;
+    for(int i=0;i<3;i++)if(pending[i].down){INPUT release[2];UINT n=prepare_release(i,&pending[i],release);if(previous_mode)driver_send_inputs(&driver,n,release);else SendInput(n,release,sizeof(INPUT));}
+    if(timer){CancelWaitableTimer(timer);CloseHandle(timer);}driver_close(&driver);return 0;
 }
 
 static void key_name(UINT k,WCHAR *out,int cap) {
@@ -441,31 +475,32 @@ static RECT widget_rect(int id) {
     if(id>=60&&id<=62) return box(96,94+(id-60)*48,64,27);
     switch(id) {
     case 100:return box(156,278,150,32);case 101:return box(492,278,150,32);
-    case 102:return box(156,322,150,32);case 103:return box(156,366,150,32);
+    case 102:return box(156,322,150,32);case 107:return box(492,322,150,32);case 103:return box(156,366,150,32);
     case 104:return box(492,366,150,32);case 105:return box(156,410,150,32);case 106:return box(492,410,150,32);
-    case 40:return box(350,322,292,32);case 41:return box(204,472,140,32);case 42:return box(492,472,150,32);
+    case 40:return box(350,238,292,32);case 41:return box(204,472,140,32);case 42:return box(492,472,150,32);
     case 43:return box(416,472,62,32);case 45:return box(350,472,62,32);case 63:return box(134,472,64,32);
     case 44:return box(510,20,148,30);
     case 46:return box(354,20,144,30);
     case 47:return box(554,52,104,24);
+    case 70:return box(134,552,210,32);case 71:return box(350,552,128,32);case 72:return box(492,552,150,32);case 73:return box(134,596,508,32);
     }
     RECT empty={0};return empty;
 }
 static void value_text(int id,WCHAR *out) {
     Profile p; AcquireSRWLockShared(&lock); p=core.slot[selected].cfg; ReleaseSRWLockShared(&lock);
     LONGLONG v=0; int d=0;
-    switch(id) {case 100:v=p.speed_milli;d=3;break;case 101:v=(period_of(&p)+9)/10;d=3;break;case 102:v=p.jitter_us;d=3;break;
+    switch(id) {case 100:v=p.speed_milli;d=3;break;case 101:v=(period_of(&p)+9)/10;d=3;break;case 102:v=p.jitter_us;d=3;break;case 107:v=p.press_us;d=3;break;
     case 103:v=p.dx;break;case 104:v=p.dy;break;case 105:v=p.rx;break;case 106:v=p.ry;break;}
     number_text(out,v,d);
 }
 static void paint(HWND h) {
     PAINTSTRUCT ps; HDC dc=BeginPaint(h,&ps); RECT client;GetClientRect(h,&client); FillRect(dc,&client,background);
     text(dc,L"鼠标连点器",box(24,14,360,34),ink,title_font,DT_LEFT);
-    text(dc,L"三组独立控制  /  支持相同绑定",box(26,52,500,20),muted,small_font,DT_LEFT);
     RECT hide_button=widget_rect(44);fill(dc,hide_button,RGB(225,236,232));text(dc,L"隐藏到托盘",hide_button,accent,small_font,DT_CENTER);
     RECT repair_button=widget_rect(46);fill(dc,repair_button,RGB(232,237,241));text(dc,L"重启恢复",repair_button,ink,small_font,DT_CENTER);
     RECT exit_button=widget_rect(47);text(dc,L"退出软件",exit_button,RGB(158,53,48),small_font,DT_CENTER);
     Core c; AcquireSRWLockShared(&lock);c=core;ReleaseSRWLockShared(&lock); WCHAR buf[256];
+    AcquireSRWLockShared(&lock);DWORD rate=submitted_rate[selected],skipped=missed_intervals[selected];ULONGLONG total=submitted_clicks[selected];ReleaseSRWLockShared(&lock);WCHAR metric[40];copy_text(buf,L"本机提交 ",256);number_text(metric,rate,3);add_text(buf,metric,256);add_text(buf,L"/秒 · 累计 ",256);number_text(metric,(LONGLONG)total,0);add_text(buf,metric,256);add_text(buf,L" · 延迟跳过 ",256);number_text(metric,skipped,0);add_text(buf,metric,256);text(dc,buf,box(26,52,500,20),muted,small_font,DT_LEFT);
     for(int i=0;i<3;i++) {
         RECT row=widget_rect(10+i);FillRect(dc,&row,card); if(selected==i) fill(dc,box(20,86+i*48,4,42),accent);
         text(dc,names[i],box(34,87+i*48,60,40),ink,font,DT_LEFT);
@@ -478,9 +513,9 @@ static void paint(HWND h) {
         text(dc,c.slot[i].active?L"● 运行中":nonempty(&c.slot[i].cfg.bind)?L"○ 已停止":L"○ 未绑定",box(570,88+i*48,90,38),c.slot[i].active?accent:muted,small_font,DT_LEFT);
     }
     copy_text(buf,names[selected],256);add_text(buf,L"设置",256);text(dc,buf,box(26,238,250,28),ink,font,DT_LEFT);
-    text(dc,L"最高 1000 次/秒 · 时间和位置独立设置",box(292,240,350,24),muted,small_font,DT_RIGHT);
-    const WCHAR *labels[7]={L"速度（次/秒）",L"间隔（毫秒）",L"时间浮动 ±ms",L"X 偏移（像素）",L"Y 偏移（像素）",L"X 随机 ±像素",L"Y 随机 ±像素"};
-    for(int id=100;id<=106;id++) {
+    RECT passbox=box(350,246,16,16);border(dc,passbox,accent);if(c.slot[selected].cfg.pass)fill(dc,box(354,250,8,8),accent);text(dc,L"保留触发键原功能",box(376,238,266,32),ink,small_font,DT_LEFT);
+    const WCHAR *labels[8]={L"速度（次/秒）",L"间隔（毫秒）",L"时间浮动 ±ms",L"X 偏移（像素）",L"Y 偏移（像素）",L"X 随机 ±像素",L"Y 随机 ±像素",L"按下时长 ms"};
+    for(int id=100;id<=107;id++) {
         RECT r=widget_rect(id),label=r;label.right=label.left-scaled(10);label.left-=scaled(132);text(dc,labels[id-100],label,muted,font,DT_LEFT);
         fill(dc,r,RGB(255,255,255));border(dc,r,edit_id==id?accent:RGB(211,219,221));r.left+=scaled(9);r.right-=scaled(9);
         if(edit_id==id) { copy_text(buf,edit_text,256); if(edit_selected) { fill(dc,r,RGB(221,239,234)); } } else value_text(id,buf);
@@ -488,8 +523,6 @@ static void paint(HWND h) {
         if(edit_id==id) { SIZE extent={0};SelectObject(dc,font);GetTextExtentPoint32W(dc,edit_text,edit_caret,&extent);SetCaretPos(r.left+extent.cx,r.top+scaled(7)); }
         if(focus_id==id&&edit_id!=id) { InflateRect(&r,-scaled(2),-scaled(2));DrawFocusRect(dc,&r); }
     }
-    RECT checkbox=box(350,330,16,16);border(dc,checkbox,accent);if(c.slot[selected].cfg.pass) fill(dc,box(354,334,8,8),accent);
-    text(dc,L"保留触发键原功能",box(376,322,266,32),ink,font,DT_LEFT);
     text(dc,L"全局停止键",box(26,472,104,32),muted,font,DT_LEFT);
     RECT kind=widget_rect(63);fill(dc,kind,RGB(232,237,241));text(dc,c.stop_type?L"组合 ▾":L"单键 ▾",kind,ink,small_font,DT_CENTER);
     RECT r=widget_rect(41);fill(dc,r,RGB(255,255,255));border(dc,r,RGB(211,219,221));binding_text(&c.stop,buf,256);
@@ -501,9 +534,24 @@ static void paint(HWND h) {
         if(capture_slot>=0)copy_text(buf,L"单键按下即保存；组合松键保存；鼠标键可在窗口内录入。",256);
         else if(!nonempty(&c.slot[selected].cfg.bind))copy_text(buf,L"本组未绑定，已停用；先绑定按键才能开始连点。",256);
         else if(c.slot[selected].cfg.hold==2){copy_text(buf,L"本组需同时按住：绑定键 + 鼠标",256);add_text(buf,names[selected],256);add_text(buf,L"；松开任意一个即停止。",256);}
-        else copy_text(buf,L"无绑定不启动 · 单键/组合独立选择 · 侧键支持后台触发",256);
+        else copy_text(buf,L"按下时长 0 为快速；游戏可先用 5ms；本机提交不等于目标接收。",256);
         text(dc,buf,box(26,515,630,22),muted,small_font,DT_LEFT);
     }
+    AcquireSRWLockShared(&lock);DWORD mode=output_mode,status=driver_status,error=driver_error,device=output_device;WCHAR hardware[192];copy_text(hardware,driver_hardware,192);ReleaseSRWLockShared(&lock);
+    text(dc,L"输出接口",box(26,552,104,32),muted,font,DT_LEFT);
+    RECT output=widget_rect(70);fill(dc,output,mode?RGB(221,239,234):RGB(232,237,241));text(dc,mode?L"驱动 Interception ▾":L"普通 SendInput ▾",output,mode?accent:ink,font,DT_CENTER);
+    output=widget_rect(71);fill(dc,output,RGB(232,237,241));text(dc,L"重新检测驱动",output,ink,small_font,DT_CENTER);
+    output=widget_rect(72);fill(dc,output,RGB(232,237,241));text(dc,L"驱动安装说明",output,ink,small_font,DT_CENTER);
+    text(dc,L"鼠标设备",box(26,596,104,32),muted,font,DT_LEFT);output=widget_rect(73);fill(dc,output,RGB(255,255,255));border(dc,output,RGB(211,219,221));
+    copy_text(buf,device?L"设备 #":L"自动选择",256);if(device){WCHAR number[16];number_text(number,device,0);add_text(buf,number,256);}if(hardware[0]){add_text(buf,L" · ",256);add_text(buf,hardware,256);}else add_text(buf,L" · 检测成功后可切换",256);output.left+=scaled(8);output.right-=scaled(8);text(dc,buf,output,ink,small_font,DT_LEFT);
+    const WCHAR *status_text=L"普通便携输出；驱动为可选功能。";
+    if(status==DRIVER_DLL_MISSING)status_text=L"驱动未准备：缺少 drivers\\interception.dll，请按安装说明操作。";
+    if(status==DRIVER_DLL_INVALID)status_text=L"驱动库无法加载：需要上游 x64 DLL；请按安装说明重新准备。";
+    if(status==DRIVER_UNAVAILABLE)status_text=L"驱动未连接：尚未安装、需要重启，或驱动被系统拒绝加载。";
+    if(status==DRIVER_NO_MOUSE)status_text=L"驱动未找到选定鼠标：重新检测或切回自动选择设备。";
+    if(status==DRIVER_CONNECTED)status_text=L"驱动接口已连接；目标程序是否识别仍需实际确认。";
+    if(status==DRIVER_OUTPUT_FAILED)status_text=L"驱动发送失败，已停止；请检查设备后重新检测。";
+    copy_text(buf,status_text,256);if(error&&status!=DRIVER_CONNECTED){WCHAR number[16];number_text(number,error,0);add_text(buf,L" 码 ",256);add_text(buf,number,256);}text(dc,buf,box(26,636,630,24),status==DRIVER_CONNECTED?accent:muted,small_font,DT_LEFT);
     if(focus_id>0&&edit_id<0){RECT focus=widget_rect(focus_id);InflateRect(&focus,-scaled(3),-scaled(3));DrawFocusRect(dc,&focus);}
     EndPaint(h,&ps);
 }
@@ -512,7 +560,7 @@ static void end_edit(BOOL commit) {
     BOOL valid=TRUE; LONGLONG value=0; Profile p;
     AcquireSRWLockShared(&lock);p=core.slot[selected].cfg;ReleaseSRWLockShared(&lock);
     if(commit) {
-        int scale=(edit_id==100||edit_id==101||edit_id==102)?1000:1; valid=parse_number(edit_text,scale,&value);
+        int scale=(edit_id==100||edit_id==101||edit_id==102||edit_id==107)?1000:1; valid=parse_number(edit_text,scale,&value);
         if(valid) switch(edit_id) {
         case 100:valid=value>=1&&value<=MAX_SPEED_MILLI;if(valid)p.speed_milli=(DWORD)value;break;
         case 101:valid=value>=1000&&value<=1000000000;if(valid)p.speed_milli=(DWORD)(1000000000ULL/(ULONGLONG)value);break;
@@ -521,11 +569,13 @@ static void end_edit(BOOL commit) {
         case 104:valid=value>=-32768&&value<=32767;if(valid)p.dy=(LONG)value;break;
         case 105:valid=value>=0&&value<=32767;if(valid)p.rx=(DWORD)value;break;
         case 106:valid=value>=0&&value<=32767;if(valid)p.ry=(DWORD)value;break;
+        case 107:valid=value>=0&&value<=500000000;if(valid)p.press_us=(DWORD)value;break;
         }
         if(valid&&(edit_id==100||edit_id==101)) { ULONGLONG max=(period_of(&p)-MIN_PERIOD)/10; if(p.jitter_us>max)p.jitter_us=(DWORD)max; }
+        if(valid&&(edit_id==100||edit_id==101||edit_id==102)){DWORD max_press=(DWORD)((period_of(&p)-p.jitter_us*10ULL)/20);if(p.press_us>max_press)p.press_us=max_press;}
         if(valid)valid=valid_profile(&p);
         if(valid) { AcquireSRWLockExclusive(&lock);core.slot[selected].cfg=p;core.slot[selected].epoch++;ReleaseSRWLockExclusive(&lock);if(save_config())notice[0]=0; }
-        else announce(L"数值无效：速度 0.001–1000；浮动不能突破最高速度；坐标 ±32767。");
+        else announce(L"数值无效：速度至 1000；按下时长至最短间隔一半；坐标 ±32767。");
     }
     edit_id=-1;DestroyCaret();InterlockedExchange(&paused,0);InvalidateRect(window,0,FALSE);
 }
@@ -533,8 +583,16 @@ static void begin_edit(int id) {
     end_edit(TRUE);diagnostic(2,(DWORD)id);stop_all();focus_id=id;edit_id=id;InterlockedExchange(&paused,1);value_text(id,edit_text);edit_caret=text_len(edit_text);edit_selected=TRUE;
     CreateCaret(window,0,scaled(1),scaled(17));RECT r=widget_rect(id);SetCaretPos(r.left+scaled(9),r.top+scaled(7));ShowCaret(window);InvalidateRect(window,0,FALSE);
 }
+static void open_driver_notes(void) {
+    WCHAR path[MAX_PATH];GetModuleFileNameW(0,path,MAX_PATH);int n=text_len(path);while(n&&path[n-1]!=L'\\')n--;copy_text(path+n,L"docs\\DRIVER.md",MAX_PATH-n);
+    if(!shell_module)shell_module=LoadLibraryW(L"shell32.dll");
+    typedef HINSTANCE(WINAPI *OpenFn)(HWND,LPCWSTR,LPCWSTR,LPCWSTR,LPCWSTR,INT);
+    OpenFn open=shell_module?(OpenFn)(void*)GetProcAddress(shell_module,"ShellExecuteW"):0;
+    if(!open||GetFileAttributesW(path)==INVALID_FILE_ATTRIBUTES||(INT_PTR)open(window,L"open",path,0,0,SW_SHOWNORMAL)<=32)
+        MessageBoxW(window,L"可选驱动需要单独准备和管理员安装，安装后重启系统。\n请阅读安装包 docs\\DRIVER.md，运行 prepare-driver.ps1 准备，再运行 install-driver.cmd。\n驱动未连接时不会以驱动模式发送点击，也不会自动降为普通输出。",L"驱动增强版",MB_OK|MB_ICONINFORMATION);
+}
 static void activate_widget(int id) {
-    if(id>=100&&id<=106) { begin_edit(id);return; }
+    if(id>=100&&id<=107) { begin_edit(id);return; }
     end_edit(TRUE);notice[0]=0;
     if(id==45){LONG slot=capture_slot;if(slot>=0){AcquireSRWLockShared(&lock);BOOL ready=nonempty(&captured);ReleaseSRWLockShared(&lock);if(ready){InterlockedExchange(&capture_slot,-1);capture_commit(slot);}else announce(L"尚未录入按键，请先按下要绑定的键。");}return;}
     if(id==43) { InterlockedExchange(&capture_slot,-1);InterlockedExchange(&paused,0);PostThreadMessageW(hook_thread_id,WM_APP+20,0,0);announce(L"已取消按键录入。");return; }
@@ -547,6 +605,11 @@ static void activate_widget(int id) {
     if(id>=30&&id<=32) { stop_all();AcquireSRWLockExclusive(&lock);Profile p=core.slot[id-30].cfg;p.hold=(p.hold+1)%3;BOOL ok=!stop_conflicts(&core.stop,&p,id-30);if(ok)core.slot[id-30].cfg=p;ReleaseSRWLockExclusive(&lock);if(ok)save_config();else announce(L"该模式与全局停止键冲突，请先更换停止键。"); }
     if(id>=50&&id<=52) { stop_all();AcquireSRWLockExclusive(&lock);zero(&core.slot[id-50].cfg.bind,sizeof(Binding));ReleaseSRWLockExclusive(&lock);if(save_config())announce(L"绑定已清除，该组已停用；重新绑定按键后才会启动。"); }
     if(id>=60&&id<=62){stop_all();AcquireSRWLockExclusive(&lock);Profile *p=&core.slot[id-60].cfg;p->bind_type^=1;BOOL cleared=!p->bind_type&&binding_count(&p->bind)>1;if(cleared)zero(&p->bind,sizeof(Binding));DWORD type=p->bind_type;ReleaseSRWLockExclusive(&lock);if(save_config())announce(cleared?L"已切换为单键，原组合已清除；请重新绑定一个键。":type?L"已切换为组合键录入模式。":L"已切换为单键录入模式。");}
+    if(id>=70&&id<=73){stop_all();if(id==72){open_driver_notes();return;}AcquireSRWLockExclusive(&lock);
+        if(id==70){output_mode^=1;inspect_driver=FALSE;driver_status=output_mode?DRIVER_UNAVAILABLE:DRIVER_DISABLED;driver_error=0;}
+        if(id==71)inspect_driver=TRUE;
+        if(id==73){DWORD next=0;for(DWORD device=output_device?output_device+1:11;device<=20;device++)if(driver_devices&(1U<<(device-11))){next=device;break;}output_device=next;if(output_mode)driver_status=DRIVER_UNAVAILABLE;inspect_driver=TRUE;}
+        output_revision++;ReleaseSRWLockExclusive(&lock);SetEvent(wake);save_config();}
     if(id==63){stop_all();AcquireSRWLockExclusive(&lock);DWORD type=core.stop_type^1;Binding b=core.stop;BOOL ok=TRUE;if(!type&&binding_count(&b)>1){zero(&b,sizeof(b));key_set(&b,VK_F12,TRUE);for(int i=0;i<3;i++)if(stop_conflicts(&b,&core.slot[i].cfg,i))ok=FALSE;}if(ok){core.stop_type=type;core.stop=b;}ReleaseSRWLockExclusive(&lock);if(ok)save_config();else announce(L"F12 与某组冲突，请先更换该组绑定再切换停止键类型。");}
     if(id==40) { stop_all();AcquireSRWLockExclusive(&lock);core.slot[selected].cfg.pass^=1;ReleaseSRWLockExclusive(&lock);save_config(); }
     if(id==42){diagnostic(3,0);stop_all();}
@@ -629,7 +692,7 @@ static LRESULT CALLBACK window_proc(HWND h,UINT msg,WPARAM w,LPARAM l) {
     case WM_LBUTTONDOWN: {
         allow_edit_memory();SetFocus(h);POINT p={(short)LOWORD(l),(short)HIWORD(l)};
         if(capture_slot>=0){RECT cancel=widget_rect(43),save=widget_rect(45),hide=widget_rect(44),repair=widget_rect(46),exit=widget_rect(47);if(!PtInRect(&cancel,p)&&!PtInRect(&save,p)&&!PtInRect(&hide,p)&&!PtInRect(&repair,p)&&!PtInRect(&exit,p)){input_event(VK_LBUTTON,TRUE,FALSE);return 0;}}
-        int ids[]={44,46,47,60,61,62,63,20,21,22,50,51,52,30,31,32,100,101,102,103,104,105,106,40,41,42,43,45,10,11,12};
+        int ids[]={44,46,47,60,61,62,63,20,21,22,50,51,52,30,31,32,100,101,102,103,104,105,106,107,40,41,42,43,45,70,71,72,73,10,11,12};
         for(UINT i=0;i<sizeof(ids)/sizeof(ids[0]);i++){RECT r=widget_rect(ids[i]);if(PtInRect(&r,p)){focus_id=ids[i];activate_widget(ids[i]);return 0;}}
         end_edit(TRUE);return 0;
     }
@@ -637,9 +700,9 @@ static LRESULT CALLBACK window_proc(HWND h,UINT msg,WPARAM w,LPARAM l) {
     case WM_KEYDOWN:
         allow_edit_memory();
         if(w==VK_TAB) {
-            end_edit(TRUE);int ids[]={60,20,50,30,61,21,51,31,62,22,52,32,100,101,102,40,103,104,105,106,63,41,42,46,44,47};int pos=-1;
-            for(int i=0;i<26;i++)if(ids[i]==focus_id)pos=i;
-            pos=(pos+(GetKeyState(VK_SHIFT)<0?25:1)+26)%26;focus_id=ids[pos];InvalidateRect(h,0,FALSE);return 0;
+            end_edit(TRUE);int ids[]={60,20,50,30,61,21,51,31,62,22,52,32,100,101,102,107,40,103,104,105,106,63,41,42,46,44,47,70,71,72,73};int pos=-1;
+            for(int i=0;i<31;i++)if(ids[i]==focus_id)pos=i;
+            pos=(pos+(GetKeyState(VK_SHIFT)<0?30:1)+31)%31;focus_id=ids[pos];InvalidateRect(h,0,FALSE);return 0;
         }
         if(edit_id>=0) {
             if(w==VK_RETURN){end_edit(TRUE);return 0;}if(w==VK_ESCAPE){end_edit(FALSE);return 0;}
@@ -661,14 +724,15 @@ static LRESULT CALLBACK window_proc(HWND h,UINT msg,WPARAM w,LPARAM l) {
     case WM_WINDOWPOSCHANGED:{RECT bounds,client;GetWindowRect(h,&bounds);GetClientRect(h,&client);POINT origin={0};ClientToScreen(h,&origin);OffsetRect(&client,origin.x,origin.y);AcquireSRWLockExclusive(&lock);input_bounds=bounds;input_client=client;ReleaseSRWLockExclusive(&lock);break;}
     case WM_SIZE:InterlockedExchange(&minimized,w==SIZE_MINIMIZED);if(w==SIZE_MINIMIZED&&window)hide_to_tray();return 0;
     case WM_SHOWWINDOW:if(window)InterlockedExchange(&minimized,!w||IsIconic(h));return 0;
-    case WM_TIMER:if(w==1){if(edit_id<0&&capture_slot<0)limit_memory();}return 0;
+    case WM_TIMER:if(w==1){if(edit_id<0&&capture_slot<0)limit_memory();}if(w==2){InvalidateRect(h,0,FALSE);AcquireSRWLockShared(&lock);BOOL active=core.slot[0].active||core.slot[1].active||core.slot[2].active;ReleaseSRWLockShared(&lock);if(!active)KillTimer(h,2);}return 0;
     case WM_POWERBROADCAST:if(w==PBT_APMSUSPEND||w==PBT_APMRESUMEAUTOMATIC){diagnostic(4,(DWORD)w);reset_physical();}return TRUE;
     case WM_WTSSESSION_CHANGE:diagnostic(4,(DWORD)w);reset_physical();return 0;
     case WM_INPUT:raw_mouse_input(l,(DWORD)GetMessageTime());return DefWindowProcW(h,msg,w,l);
     case WM_XBUTTONDOWN:case WM_XBUTTONUP:if(HIWORD(w)==XBUTTON1||HIWORD(w)==XBUTTON2)side_event(HIWORD(w)==XBUTTON1?VK_XBUTTON1:VK_XBUTTON2,msg==WM_XBUTTONDOWN,(DWORD)GetMessageTime(),FALSE);return TRUE;
-    case WM_REFRESH:if(!IsIconic(h))InvalidateRect(h,0,FALSE);return 0;
+    case WM_REFRESH:if(!IsIconic(h))InvalidateRect(h,0,FALSE);AcquireSRWLockShared(&lock);BOOL active=core.slot[0].active||core.slot[1].active||core.slot[2].active;ReleaseSRWLockShared(&lock);if(active)SetTimer(h,2,1000,0);return 0;
     case WM_RECOVERED:refresh();return 0;
     case WM_DIAGNOSTIC:diagnostic((UINT)w,(DWORD)l);return 0;
+    case WM_DRIVER_STATUS:InvalidateRect(h,0,FALSE);return 0;
     case WM_TRAY:if(icon_rect){NOTIFYICONIDENTIFIER id={0};id.cbSize=sizeof(id);id.hWnd=window;id.uID=1;icon_rect(&id,&tray_bounds);}if(l==WM_LBUTTONDBLCLK)show_main();if(l==WM_RBUTTONUP)tray_menu();return 0;
 #ifdef CLICKER_QA
     case WM_APP+100:return w<3?qa_sent[w]:0;
@@ -730,7 +794,7 @@ void entry(void) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);dpi=GetDpiForSystem();
     background=CreateSolidBrush(RGB(244,247,246));card=CreateSolidBrush(RGB(255,255,255));accent_brush=CreateSolidBrush(accent);
     make_fonts();WNDCLASSW wc={0};wc.lpfnWndProc=window_proc;wc.hInstance=instance;wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));wc.hCursor=LoadCursorW(0,IDC_ARROW);wc.hbrBackground=background;wc.lpszClassName=APP_CLASS;
-    RegisterClassW(&wc);RECT r=box(0,0,680,550);AdjustWindowRectEx(&r,WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,FALSE,0);
+    RegisterClassW(&wc);RECT r=box(0,0,680,676);AdjustWindowRectEx(&r,WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,FALSE,0);
     window=CreateWindowExW(0,wc.lpszClassName,APP_TITLE,WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,0,0,instance,0);
     if(!window)ExitProcess(1);
     RAWINPUTDEVICE raw={1,2,RIDEV_INPUTSINK,window};raw_mouse_registered=RegisterRawInputDevices(&raw,1,sizeof(raw));if(!raw_mouse_registered){diagnostic(12,GetLastError());announce(L"后台鼠标输入注册失败，侧键当前使用钩子监听。");}

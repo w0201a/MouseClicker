@@ -2,6 +2,7 @@
 /artifacts/
 /dist/
 /tools/
+/drivers/
 *.exe
 *.dll
 *.o

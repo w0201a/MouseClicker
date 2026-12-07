@@ -4,7 +4,7 @@
 
 [下载预览版](https://github.com/w0201a/MouseClicker/releases) · [使用说明](docs/USAGE.md) · [构建说明](docs/BUILDING.md) · [已知问题](docs/KNOWN_ISSUES.md) · [English](README.en.md)
 
-> 当前为 **v1.3.0 预览版**。每组最高可设置 1000 次/秒，稳定期工作集上限设置为 10MiB。**实际频率、CPU ≤2% 和所有硬件下的长期稳定性尚未全部验证达标**，请先阅读已知问题。
+> 当前为 **v1.4.0 预览版**，增加可选驱动输出。每组最高可设置 1000 次/秒，稳定期工作集上限设置为 10MiB。**实际频率、CPU ≤2% 和所有硬件下的长期稳定性尚未全部验证达标**，请先阅读已知问题。
 
 ## 功能
 
@@ -13,12 +13,14 @@
 - 三种触发模式：按一下切换、按住运行、绑定键加对应鼠标键。
 - 清除绑定即停用该组，无绑定时不启动。
 - 自定义速度/间隔、时间随机浮动、X/Y 固定偏移与随机范围；偏移点击后回位。
+- 可调按下时长，区分快速成对输出和独立按下/松开的节奏；顶部显示本机提交频率、累计与调度跳过次数。
 - 隐藏到托盘、保存本地配置、全局停止和进程级重启恢复。
 - 点击“×”、Alt+F4 或“退出软件”直接退出；独立隐藏按钮与最小化继续后台运行。
+- 输出接口可在普通 SendInput 和可选 Interception 驱动之间切换；驱动状态与鼠标设备单独显示，安装和许可见 [驱动说明](docs/DRIVER.md)。
 
 ## 下载与开始使用
 
-在 [Releases](https://github.com/w0201a/MouseClicker/releases) 下载 `MouseClicker-v1.3.0-windows-x64.zip`，解压到可写目录，运行 `MouseClicker.exe`。也可单独下载 EXE，它会使用内置默认设置。
+在 [Releases](https://github.com/w0201a/MouseClicker/releases) 下载 `MouseClicker-v1.4.0-windows-x64.zip`，解压到可写目录，运行 `MouseClicker.exe`。普通模式不需驱动；驱动模式需要单独准备依赖、管理员安装和系统重启。也可单独下载 EXE，它会使用内置默认设置。
 
 支持 Windows 10 1803 及更新的 64 位系统。公开发布包包含默认配置，不包含开发过程中的个人绑定或诊断日志。
 
@@ -32,13 +34,19 @@
 
 “绑定键 + 鼠标”模式需要同时按住两者。例如左键组绑定 X2：只按 X2 不会启动左键连点，还需要按住左键。完整操作见 [使用说明](docs/USAGE.md)。
 
+## 可选驱动增强
+
+底部“输出接口”可选择驱动模式。依赖从上游单独下载，准备脚本核对固定 SHA-256，再按说明安装与重启；公开源码和便携包不捆绑第三方二进制。程序只有在库、驱动上下文和鼠标设备都可连接时才显示接口已连接，未就绪时阻止驱动模式启动。
+
+驱动通过系统鼠标设备路径提交报告，**不等于真实 USB 鼠标固件，不保证被所有目标程序接受，也不承诺绕过限制**。上游许可独立于项目 MIT 许可证，商业用途尤其需要阅读上游条款。见 [驱动安装与使用](docs/DRIVER.md) 和 [第三方说明](THIRD_PARTY.md)。
+
 ## 从源码构建
 
 准备 PowerShell 和 Windows x64 MinGW-w64 GCC（包含 `windres.exe`）：
 
 ```powershell
 .\build.ps1 -Compiler 'C:\msys64\ucrt64\bin\gcc.exe' -NoDeploy
-.\package.ps1 -Version '1.3.0'
+.\package.ps1 -Version '1.4.0'
 ```
 
 构建脚本也支持从 PATH 或 `CC` 查找编译器。`artifacts/release` 下会生成干净的便携包、独立 EXE 和 SHA-256 校验文件。详细步骤见 [构建说明](docs/BUILDING.md)。
@@ -65,8 +73,10 @@ examples/     可公开分发的默认配置
 tests/        已有状态机检查源码
 build.ps1     编译脚本
 package.ps1   干净便携包与校验文件生成
+prepare-driver.ps1  可选驱动依赖的下载与哈希核对
+install-driver.cmd 管理员安装入口（不自动重启）
 ```
 
 ## 许可证
 
-本项目采用 [MIT License](LICENSE)。欢迎提交 Issue 和 Pull Request，参与方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+本项目自有源码采用 [MIT License](LICENSE)，可选驱动组件另受 [上游许可](THIRD_PARTY.md) 约束。欢迎提交 Issue 和 Pull Request，参与方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
