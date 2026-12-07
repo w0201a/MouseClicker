@@ -1,0 +1,35 @@
+# MouseClicker
+
+A portable Windows x64 auto clicker written in C using native Win32/GDI. The interface is in Chinese. No additional application runtime is required.
+
+[中文说明](README.md) · [Download preview](https://github.com/w0201a/MouseClicker/releases) · [Usage](docs/USAGE.md) · [Known issues](docs/KNOWN_ISSUES.md)
+
+## Features
+
+- Independent left, middle and right click profiles, including simultaneous operation.
+- Single-key and multi-key bindings, mouse X1/X2 side buttons, and shared bindings between profiles.
+- Toggle, hold-to-run, or hold-binding-plus-output-mouse-button activation.
+- An unbound profile is always disabled.
+- Adjustable frequency from 0.001 to 1000 clicks/second, interval jitter, fixed offsets and random position ranges.
+- Tray hiding, normal close-to-exit behavior, local configuration and full-process recovery.
+
+Default bindings are F6/F7/F8 at 10 clicks/second. F12 stops all profiles. Download and extract the Windows x64 ZIP, then run `MouseClicker.exe` from a writable directory.
+
+## Status
+
+**v1.3.0 is a preview.** The configured steady-state working-set ceiling is 10MiB, with temporary startup/editing exceptions. This is a configuration target, not a verified upper bound for every environment. CPU usage below 2% and an actual rate of 1000 clicks/second are not guaranteed. Hardware compatibility and long-running behavior still need validation; see [known issues](docs/KNOWN_ISSUES.md).
+
+## Build
+
+Use PowerShell and a Windows x64 MinGW-w64 GCC toolchain with `windres.exe`:
+
+```powershell
+.\build.ps1 -Compiler 'C:\msys64\ucrt64\bin\gcc.exe' -NoDeploy
+.\package.ps1 -Version '1.3.0'
+```
+
+The build script can discover GCC from PATH or `CC`. See [building instructions](docs/BUILDING.md). CI builds the application without launching it or injecting desktop input.
+
+## License
+
+[MIT](LICENSE). Contributions and issue reports are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).

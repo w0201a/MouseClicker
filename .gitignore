@@ -1,0 +1,30 @@
+# Local binaries, packages, private settings and diagnostic snapshots
+/artifacts/
+/dist/
+/tools/
+*.exe
+*.dll
+*.o
+*.obj
+*.map
+*.zip
+*.log
+*.ini
+__pycache__/
+*.pyc
+.vs/
+.vscode/
+.idea/
+
+# Session-specific notes and historical integration experiments stay local
+/VALIDATION.md
+/RELEASE-*.md
+/tests/integration.py
+/tests/probe.c
+
+# Local credentials and OS metadata
+.env
+.env.*
+!.env.example
+Thumbs.db
+Desktop.ini
