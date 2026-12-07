@@ -72,7 +72,7 @@ static volatile LONG qa_stall_keyboard=0,qa_stall_entered=0;
 #else
 #define APP_CLASS L"NativeMouseClicker"
 #define APP_MUTEX L"Local\\NativeMouseClicker.v1"
-#define APP_TITLE L"鼠标连点器 1.4.0"
+#define APP_TITLE L"鼠标连点器 1.4.1"
 #endif
 
 static int text_len(const WCHAR *s) { int n=0; while(s[n]) n++; return n; }
@@ -589,7 +589,7 @@ static void open_driver_notes(void) {
     typedef HINSTANCE(WINAPI *OpenFn)(HWND,LPCWSTR,LPCWSTR,LPCWSTR,LPCWSTR,INT);
     OpenFn open=shell_module?(OpenFn)(void*)GetProcAddress(shell_module,"ShellExecuteW"):0;
     if(!open||GetFileAttributesW(path)==INVALID_FILE_ATTRIBUTES||(INT_PTR)open(window,L"open",path,0,0,SW_SHOWNORMAL)<=32)
-        MessageBoxW(window,L"可选驱动需要单独准备和管理员安装，安装后重启系统。\n请阅读安装包 docs\\DRIVER.md，运行 prepare-driver.ps1 准备，再运行 install-driver.cmd。\n驱动未连接时不会以驱动模式发送点击，也不会自动降为普通输出。",L"驱动增强版",MB_OK|MB_ICONINFORMATION);
+        MessageBoxW(window,L"可选驱动需要单独准备和管理员安装，安装后重启系统。\n请阅读安装包 docs\\DRIVER.md，运行 prepare-driver.cmd 准备，再运行 install-driver.cmd。\n已安装并重启后只需重新检测，无需重复安装。",L"驱动增强版",MB_OK|MB_ICONINFORMATION);
 }
 static void activate_widget(int id) {
     if(id>=100&&id<=107) { begin_edit(id);return; }

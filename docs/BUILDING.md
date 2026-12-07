@@ -50,7 +50,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils
 
 ```powershell
 .\build.ps1 -NoDeploy
-.\package.ps1 -Version '1.4.0'
+.\package.ps1 -Version '1.4.1'
 ```
 
 `artifacts/release` 下生成便携 ZIP、独立的 `MouseClicker.exe` 和 `SHA256SUMS.txt`。ZIP 包含默认配置、许可证、README、使用说明、驱动安装脚本和已知限制。第三方驱动和 DLL 不捆绑，用户单独准备。打包明确列出文件，不包含个人 INI、诊断日志、内存快照或其他本地构建文件。
@@ -58,7 +58,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils
 重复打包同一输出文件时脚本会停止，避免覆盖旧包；可以指定新的输出目录：
 
 ```powershell
-.\package.ps1 -Version '1.4.0' -OutputDirectory '.\artifacts\release-local'
+.\package.ps1 -Version '1.4.1' -OutputDirectory '.\artifacts\release-local'
 ```
 
 ## 检查与 CI

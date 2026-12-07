@@ -4,7 +4,7 @@
 
 [下载预览版](https://github.com/w0201a/MouseClicker/releases) · [使用说明](docs/USAGE.md) · [构建说明](docs/BUILDING.md) · [已知问题](docs/KNOWN_ISSUES.md) · [English](README.en.md)
 
-> 当前为 **v1.4.0 预览版**，增加可选驱动输出。每组最高可设置 1000 次/秒，稳定期工作集上限设置为 10MiB。**实际频率、CPU ≤2% 和所有硬件下的长期稳定性尚未全部验证达标**，请先阅读已知问题。
+> 当前为 **v1.4.1 预览版**，修复驱动准备/安装入口的脚本策略报错，避免重复安装已经存在的驱动。每组最高可设置 1000 次/秒，稳定期工作集上限设置为 10MiB。**实际频率、CPU ≤2% 和所有硬件下的长期稳定性尚未全部验证达标**，请先阅读已知问题。
 
 ## 功能
 
@@ -20,7 +20,7 @@
 
 ## 下载与开始使用
 
-在 [Releases](https://github.com/w0201a/MouseClicker/releases) 下载 `MouseClicker-v1.4.0-windows-x64.zip`，解压到可写目录，运行 `MouseClicker.exe`。普通模式不需驱动；驱动模式需要单独准备依赖、管理员安装和系统重启。也可单独下载 EXE，它会使用内置默认设置。
+在 [Releases](https://github.com/w0201a/MouseClicker/releases) 下载 `MouseClicker-v1.4.1-windows-x64.zip`，解压到可写目录，运行 `MouseClicker.exe`。普通模式不需驱动；首次使用驱动模式时，先运行 `prepare-driver.cmd`，再运行 `install-driver.cmd` 并重启。已经安装并重启后，只需检测连接，不必重复安装。也可单独下载 EXE，它会使用内置默认设置。
 
 支持 Windows 10 1803 及更新的 64 位系统。公开发布包包含默认配置，不包含开发过程中的个人绑定或诊断日志。
 
@@ -46,7 +46,7 @@
 
 ```powershell
 .\build.ps1 -Compiler 'C:\msys64\ucrt64\bin\gcc.exe' -NoDeploy
-.\package.ps1 -Version '1.4.0'
+.\package.ps1 -Version '1.4.1'
 ```
 
 构建脚本也支持从 PATH 或 `CC` 查找编译器。`artifacts/release` 下会生成干净的便携包、独立 EXE 和 SHA-256 校验文件。详细步骤见 [构建说明](docs/BUILDING.md)。
@@ -73,7 +73,8 @@ examples/     可公开分发的默认配置
 tests/        已有状态机检查源码
 build.ps1     编译脚本
 package.ps1   干净便携包与校验文件生成
-prepare-driver.ps1  可选驱动依赖的下载与哈希核对
+prepare-driver.cmd 可选驱动依赖的准备入口
+prepare-driver.ps1  下载与哈希核对实现
 install-driver.cmd 管理员安装入口（不自动重启）
 ```
 
