@@ -1,6 +1,6 @@
 ﻿param(
     [ValidatePattern('^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$')]
-    [string]$Version = '1.3.0',
+    [string]$Version = '1.3.2',
     [string]$BinaryPath = '',
     [string]$OutputDirectory = ''
 )
@@ -17,15 +17,14 @@ $staging = Join-Path $PSScriptRoot "artifacts\package\MouseClicker-v$Version-win
 $executable = Join-Path $OutputDirectory 'MouseClicker.exe'
 Copy-Item -LiteralPath $BinaryPath -Destination $executable -Force
 Copy-Item -LiteralPath $executable -Destination (Join-Path $staging 'MouseClicker.exe') -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'examples\MouseClicker.ini.example') -Destination (Join-Path $staging 'MouseClicker.ini') -Force
 foreach ($name in @('README.md','README.en.md','LICENSE','CHANGELOG.md','CONTRIBUTING.md')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $staging $name) -Force
 }
 [IO.Directory]::CreateDirectory((Join-Path $staging 'docs')) | Out-Null
-foreach ($name in @('USAGE.md','BUILDING.md','KNOWN_ISSUES.md')) {
+foreach ($name in @('USAGE.md','BUILDING.md','KNOWN_ISSUES.md','REFERENCE-ANALYSIS.md','VERSIONS.md','REGISTRY.md','RELEASE-1.3.2.md')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "docs\$name") -Destination (Join-Path $staging "docs\$name") -Force
 }
-$names = @('MouseClicker.exe','MouseClicker.ini','README.md','README.en.md','LICENSE','CHANGELOG.md','CONTRIBUTING.md','docs/USAGE.md','docs/BUILDING.md','docs/KNOWN_ISSUES.md')
+$names = @('MouseClicker.exe','README.md','README.en.md','LICENSE','CHANGELOG.md','CONTRIBUTING.md','docs/USAGE.md','docs/BUILDING.md','docs/KNOWN_ISSUES.md','docs/REFERENCE-ANALYSIS.md','docs/VERSIONS.md','docs/REGISTRY.md','docs/RELEASE-1.3.2.md')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::Open($archive,[IO.Compression.ZipArchiveMode]::Create)
 try {
