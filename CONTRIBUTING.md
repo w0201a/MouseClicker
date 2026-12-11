@@ -6,7 +6,7 @@
 
 请先阅读 [已知问题](docs/KNOWN_ISSUES.md)，使用问题模板填写版本、Windows 版本、触发模式、绑定类型、鼠标型号及复现步骤。资源问题请说明测量的是总工作集、私有提交量还是 CPU，以及采样时长。
 
-诊断日志为 EXE 同目录的 `鼠标连点器.diagnostic.log`。分享前请检查内容，只附与问题有关的片段；不要上传个人配置、内存快照或其他应用数据。
+1.3.2 诊断日志为 `%LOCALAPPDATA%\MouseClicker\MouseClicker.diagnostic.log`，旧版可能在 EXE 旁。分享前只附相关片段；不要上传个人配置、注册表备份、内存快照或其他应用数据。路径与字段见 [注册表说明](docs/REGISTRY.md)。
 
 ## 提交修改
 

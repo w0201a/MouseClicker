@@ -50,16 +50,26 @@ pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils
 
 ```powershell
 .\build.ps1 -NoDeploy
-.\package.ps1 -Version '1.4.1'
+.\package.ps1 -Version '1.3.2'
 ```
 
-`artifacts/release` 下生成便携 ZIP、独立的 `MouseClicker.exe` 和 `SHA256SUMS.txt`。ZIP 包含默认配置、许可证、README、使用说明、驱动安装脚本和已知限制。第三方驱动和 DLL 不捆绑，用户单独准备。打包明确列出文件，不包含个人 INI、诊断日志、内存快照或其他本地构建文件。
+`artifacts/release` 下生成便携 ZIP、独立的 `MouseClicker.exe` 和 `SHA256SUMS.txt`。默认配置已内置，ZIP 不再包含运行必需的 INI；另含许可证、README、使用说明和已知限制。打包明确列出文件，不包含诊断日志、内存快照或其他本地构建文件。
 
 重复打包同一输出文件时脚本会停止，避免覆盖旧包；可以指定新的输出目录：
 
 ```powershell
-.\package.ps1 -Version '1.4.1' -OutputDirectory '.\artifacts\release-local'
+.\package.ps1 -Version '1.3.2' -OutputDirectory '.\artifacts\release-local'
 ```
+
+## 个人初始配置
+
+只在本地个人构建中，可把选定旧配置作为 RCDATA 资源嵌入 EXE：
+
+```powershell
+.\build.ps1 -NoDeploy -EmbeddedSettings 'H:\path\鼠标连点器.ini'
+```
+
+这只是初始配置，不是让运行中的程序改写 EXE；后续参数保存到当前用户注册表。普通构建不传该参数，使用源码中的默认值。公共包必须使用未内嵌个人设置的构建；不要将带个人绑定的 EXE 当作默认公开包。
 
 ## 检查与 CI
 

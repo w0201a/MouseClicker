@@ -1,5 +1,7 @@
 # Third-party components / 第三方组件
 
+当前 1.3.2 的构建不使用 Interception 后端，也不包含该依赖或驱动安装脚本。以下内容保留说明旧 1.4.x 实验版本的组件边界，不表示当前版需要安装驱动。版本范围见 [版本对照](docs/VERSIONS.md)。
+
 MouseClicker 自有源码使用 MIT 许可证。可选驱动后端通过运行时动态加载上游库；**Interception 的库、驱动和安装器不属于本项目的 MIT 授权范围。**
 
 ## Interception

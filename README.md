@@ -2,9 +2,9 @@
 
 原生 C / Win32 编写的 Windows x64 鼠标连点器，中文图形界面、单 EXE 便携运行，无需额外安装应用运行时。
 
-[下载预览版](https://github.com/w0201a/MouseClicker/releases) · [使用说明](docs/USAGE.md) · [构建说明](docs/BUILDING.md) · [已知问题](docs/KNOWN_ISSUES.md) · [English](README.en.md)
+[下载 1.3.2](https://github.com/w0201a/MouseClicker/releases/tag/v1.3.2) · [版本区别](docs/VERSIONS.md) · [注册表路径](docs/REGISTRY.md) · [更新细则](docs/RELEASE-1.3.2.md) · [使用说明](docs/USAGE.md) · [English](README.en.md)
 
-> 当前为 **v1.4.1 预览版**，修复驱动准备/安装入口的脚本策略报错，避免重复安装已经存在的驱动。每组最高可设置 1000 次/秒，稳定期工作集上限设置为 10MiB。**实际频率、CPU ≤2% 和所有硬件下的长期稳定性尚未全部验证达标**，请先阅读已知问题。
+> **v1.3.2 单 EXE 预览版，2026-12-11 发布。** 本版从 v1.3.0 重新开发，增加登录自启、启动隐藏和当前用户设置保存。它的发布日期晚于 v1.4.0，属于普通输入路线，不提供旧实验版的驱动/窗口消息后端。用户反馈三组合计约 1000 次/秒；**每组实际 1000 次/秒、CPU ≤2% 和长期稳定性尚未验收**。详见 [版本区别](docs/VERSIONS.md) 和 [更新细则](docs/RELEASE-1.3.2.md)。
 
 ## 功能
 
@@ -13,14 +13,17 @@
 - 三种触发模式：按一下切换、按住运行、绑定键加对应鼠标键。
 - 清除绑定即停用该组，无绑定时不启动。
 - 自定义速度/间隔、时间随机浮动、X/Y 固定偏移与随机范围；偏移点击后回位。
-- 可调按下时长，区分快速成对输出和独立按下/松开的节奏；顶部显示本机提交频率、累计与调度跳过次数。
 - 隐藏到托盘、保存本地配置、全局停止和进程级重启恢复。
 - 点击“×”、Alt+F4 或“退出软件”直接退出；独立隐藏按钮与最小化继续后台运行。
-- 输出接口可在普通 SendInput 和可选 Interception 驱动之间切换；驱动状态与鼠标设备单独显示，安装和许可见 [驱动说明](docs/DRIVER.md)。
+- 默认分开发送按下、抬起，可切换回单个点击批量发送；高频运行期间请求 1ms 计时精度，空闲时释放。
+- 顶部区分本机完整提交与 Raw Input 回读，不把内部计数当作目标接收速度。
+- 开机自启与启动隐藏独立设置；程序目录只需一个 EXE，修改后的设置保存在当前 Windows 用户中。
 
 ## 下载与开始使用
 
-在 [Releases](https://github.com/w0201a/MouseClicker/releases) 下载 `MouseClicker-v1.4.1-windows-x64.zip`，解压到可写目录，运行 `MouseClicker.exe`。普通模式不需驱动；首次使用驱动模式时，先运行 `prepare-driver.cmd`，再运行 `install-driver.cmd` 并重启。已经安装并重启后，只需检测连接，不必重复安装。也可单独下载 EXE，它会使用内置默认设置。
+在 [v1.3.2 发布页](https://github.com/w0201a/MouseClicker/releases/tag/v1.3.2) 下载 `MouseClicker.exe` 即可使用；`MouseClicker-v1.3.2-windows-x64.zip` 另带完整说明，`SHA256SUMS.txt` 用于校验。无需驱动、安装或同目录配置文件。第一次可读取旁边的同名旧 INI，迁移后配置保存在当前账号中。
+
+公开 EXE 内置通用默认值，不含个人绑定；本地个人构建可以内嵌初始配置，哈希与公开版可能不同。之后修改的设置仍保存在当前账号中，不随复制 EXE 自动迁移。升级步骤见 [版本说明](docs/VERSIONS.md#从旧版升级)。
 
 支持 Windows 10 1803 及更新的 64 位系统。公开发布包包含默认配置，不包含开发过程中的个人绑定或诊断日志。
 
@@ -31,14 +34,19 @@
 | 速度 | 每组 10 次/秒 |
 | 全部停止 | F12 |
 | 启动状态 | 三组均停止 |
+| 登录自启 / 启动隐藏 | 全新用户默认关闭 / 显示主窗口 |
 
 “绑定键 + 鼠标”模式需要同时按住两者。例如左键组绑定 X2：只按 X2 不会启动左键连点，还需要按住左键。完整操作见 [使用说明](docs/USAGE.md)。
 
-## 可选驱动增强
+## 注册表与日志
 
-底部“输出接口”可选择驱动模式。依赖从上游单独下载，准备脚本核对固定 SHA-256，再按说明安装与重启；公开源码和便携包不捆绑第三方二进制。程序只有在库、驱动上下文和鼠标设备都可连接时才显示接口已连接，未就绪时阻止驱动模式启动。
+| 用途 | 路径 | 值名称与类型 |
+| --- | --- | --- |
+| 当前用户设置 | `HKEY_CURRENT_USER\Software\MouseClicker\Restart` | `Settings`，`REG_BINARY` |
+| 当前用户登录自启 | `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | `NativeMouseClicker.Restart`，`REG_SZ` |
+| 诊断日志 | `%LOCALAPPDATA%\MouseClicker\MouseClicker.diagnostic.log` | 文件，最大约 512KiB |
 
-驱动通过系统鼠标设备路径提交报告，**不等于真实 USB 鼠标固件，不保证被所有目标程序接受，也不承诺绕过限制**。上游许可独立于项目 MIT 许可证，商业用途尤其需要阅读上游条款。见 [驱动安装与使用](docs/DRIVER.md) 和 [第三方说明](THIRD_PARTY.md)。
+自启值形如 `"D:\Tools\MouseClicker.exe" --autostart`，只在启用自启时创建。启动隐藏由个人设置中的 `start_hidden` 独立控制；三组启动后保持停止。字段单位、迁移顺序及备份方法见 [注册表说明](docs/REGISTRY.md)。
 
 ## 从源码构建
 
@@ -46,7 +54,7 @@
 
 ```powershell
 .\build.ps1 -Compiler 'C:\msys64\ucrt64\bin\gcc.exe' -NoDeploy
-.\package.ps1 -Version '1.4.1'
+.\package.ps1 -Version '1.3.2'
 ```
 
 构建脚本也支持从 PATH 或 `CC` 查找编译器。`artifacts/release` 下会生成干净的便携包、独立 EXE 和 SHA-256 校验文件。详细步骤见 [构建说明](docs/BUILDING.md)。
@@ -69,15 +77,12 @@ GitHub Actions 在 Windows 上编译并上传构建产物，不启动连点器�
 src/          连点状态机、输入监听与原生图形界面
 assets/       图标、Windows 资源和应用清单
 docs/         使用、构建与已知问题说明
-examples/     可公开分发的默认配置
+examples/     旧 INI 格式的默认示例，运行不依赖此文件
 tests/        已有状态机检查源码
 build.ps1     编译脚本
 package.ps1   干净便携包与校验文件生成
-prepare-driver.cmd 可选驱动依赖的准备入口
-prepare-driver.ps1  下载与哈希核对实现
-install-driver.cmd 管理员安装入口（不自动重启）
 ```
 
 ## 许可证
 
-本项目自有源码采用 [MIT License](LICENSE)，可选驱动组件另受 [上游许可](THIRD_PARTY.md) 约束。欢迎提交 Issue 和 Pull Request，参与方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+本项目采用 [MIT License](LICENSE)。欢迎提交 Issue 和 Pull Request，参与方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。

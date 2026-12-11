@@ -1,4 +1,4 @@
-﻿param([switch]$Test,[switch]$NoDeploy,[string]$Compiler = '')
+﻿param([switch]$Test,[switch]$NoDeploy,[string]$Compiler = '',[string]$EmbeddedSettings = '')
 $ErrorActionPreference = 'Stop'
 if (!$Compiler) { $Compiler = $env:CC }
 if (!$Compiler) {
@@ -24,10 +24,20 @@ $common = @('-std=c11','-Os','-Wall','-Wextra','-Werror','-Wno-unused-parameter'
 $resourceCompiler = Join-Path (Split-Path $compilerPath) 'windres.exe'
 if (!(Test-Path -LiteralPath $resourceCompiler)) { throw "未找到资源编译器：$resourceCompiler" }
 $resource = Join-Path $PSScriptRoot 'artifacts\resources.o'
-& $resourceCompiler '-I' (Join-Path $PSScriptRoot 'assets') '-i' (Join-Path $PSScriptRoot 'assets\app.rc') '-o' $resource '-O' 'coff'
+$taskResourceSource = Join-Path $PSScriptRoot 'assets\app.rc'
+if ($EmbeddedSettings) {
+    $taskEmbeddedFile = Get-Item -LiteralPath $EmbeddedSettings -ErrorAction Stop
+    if ($taskEmbeddedFile.PSIsContainer -or $taskEmbeddedFile.Length -lt 1 -or $taskEmbeddedFile.Length -gt 8191) { throw '内置初始配置必须是 1–8191 字节的文件。' }
+    $taskEmbeddedResource = $taskEmbeddedFile.FullName.Replace('\','/')
+    if ($taskEmbeddedResource.Contains('"')) { throw '内置配置路径不能包含引号。' }
+    $taskResourceText = [IO.File]::ReadAllText($taskResourceSource) + "`r`n101 RCDATA `"$taskEmbeddedResource`"`r`n"
+    $taskResourceSource = Join-Path $PSScriptRoot 'artifacts\embedded-resources.rc'
+    [IO.File]::WriteAllText($taskResourceSource,$taskResourceText,[Text.UTF8Encoding]::new($false))
+}
+& $resourceCompiler '-I' (Join-Path $PSScriptRoot 'assets') '-i' $taskResourceSource '-o' $resource '-O' 'coff'
 if ($LASTEXITCODE -ne 0) { throw '资源编译失败' }
 $mapFile = '-Wl,-Map=' + (Join-Path $PSScriptRoot 'artifacts\MouseClicker.map')
-& $compilerPath @common '-mwindows' (Join-Path $PSScriptRoot 'src\main.c') $resource $mapFile '-o' (Join-Path $PSScriptRoot 'artifacts\MouseClicker.exe') '-luser32' '-lgdi32' '-lkernel32'
+& $compilerPath @common '-mwindows' (Join-Path $PSScriptRoot 'src\main.c') $resource $mapFile '-o' (Join-Path $PSScriptRoot 'artifacts\MouseClicker.exe') '-luser32' '-lgdi32' '-lkernel32' '-ladvapi32'
 if ($LASTEXITCODE -ne 0) { throw '编译失败' }
 if (!$NoDeploy) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'artifacts\MouseClicker.exe') -Destination (Join-Path $PSScriptRoot 'dist\鼠标连点器.exe') -Force }
 Get-Item -LiteralPath (Join-Path $PSScriptRoot 'artifacts\MouseClicker.exe') | Select-Object FullName,Length
@@ -36,6 +46,6 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw '测试编译失败' }
     & (Join-Path $PSScriptRoot 'artifacts\core_tests.exe')
     if ($LASTEXITCODE -ne 0) { throw '核心测试失败' }
-    & $compilerPath @common '-DCLICKER_QA' '-mwindows' (Join-Path $PSScriptRoot 'src\main.c') $resource '-o' (Join-Path $PSScriptRoot 'artifacts\MouseClickerQA.exe') '-luser32' '-lgdi32' '-lkernel32'
+    & $compilerPath @common '-DCLICKER_QA' '-mwindows' (Join-Path $PSScriptRoot 'src\main.c') $resource '-o' (Join-Path $PSScriptRoot 'artifacts\MouseClickerQA.exe') '-luser32' '-lgdi32' '-lkernel32' '-ladvapi32'
     if ($LASTEXITCODE -ne 0) { throw '诊断构建失败' }
 }
